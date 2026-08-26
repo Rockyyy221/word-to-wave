@@ -1,0 +1,252 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Word → Wave</title>
+    <link rel="stylesheet" href="style.css">
+</head>
+
+<body>
+<main class="page">
+    <section class="hero">
+        <p class="eyebrow">MATHEMATICAL AUDIO ENCODER</p>
+        <h1>Word <span>→</span> Wave</h1>
+        <p class="subtitle">
+            Turn letters into a continuous mathematical waveform and hear the result.
+        </p>
+    </section>
+
+    <section class="panel input-panel">
+        <label for="wordInput">Enter a word or phrase</label>
+        <div class="input-row">
+            <input
+                id="wordInput"
+                type="text"
+                maxlength="120"
+                placeholder="e.g. HELLO WORLD"
+                autocomplete="off"
+            >
+            <button id="convertButton" type="button">Convert</button>
+        </div>
+        <p class="hint">Only A–Z letters are encoded. Other characters are ignored.</p>
+        <p id="status" class="status" aria-live="polite"></p>
+    </section>
+
+    <section id="result" class="result hidden">
+        <div class="section-heading">
+            <div>
+                <p class="eyebrow">01 · THE MATHEMATICS</p>
+                <h2>Generated equation</h2>
+            </div>
+        </div>
+
+        <div class="equation-box">
+            <p class="general-equation">
+                f(t) = Σ a<sub>n</sub>(t) · sin(2π f<sub>n</sub>t + φ<sub>n</sub>)
+            </p>
+            <div id="equation" class="generated-equation"></div>
+        </div>
+
+        <div class="section-heading">
+            <div>
+                <p class="eyebrow">02 · THE PARAMETERS</p>
+                <h2>Letter → frequency</h2>
+            </div>
+        </div>
+
+        <div class="table-wrap">
+            <table>
+                <thead>
+                    <tr>
+                        <th>#</th>
+                        <th>Letter</th>
+                        <th>Value</th>
+                        <th>Frequency</th>
+                        <th>Phase</th>
+                        <th>Peak time</th>
+                    </tr>
+                </thead>
+                <tbody id="termTable"></tbody>
+            </table>
+        </div>
+
+        <div class="section-heading waveform-heading">
+            <div>
+                <p class="eyebrow">03 · THE WAVEFORM</p>
+                <h2>What the equation becomes</h2>
+            </div>
+            <span id="duration" class="duration"></span>
+        </div>
+
+        <div class="wave-box">
+            <canvas id="waveform" aria-label="Generated audio waveform"></canvas>
+        </div>
+
+        <div class="audio-controls">
+            <button id="playButton" type="button">▶ Play</button>
+            <a id="downloadButton" class="download-button" download>↓ Download WAV</a>
+        </div>
+    </section>
+
+    <footer>
+        Runs entirely in your browser. Your text is not uploaded.
+    </footer>
+</main>
+
+<script type="module">
+import {
+    analyzeWord,
+    renderWave,
+    encodeWav,
+    sanitizeFilename
+} from "./word-to-wave.js";
+
+const input = document.getElementById("wordInput");
+const convertButton = document.getElementById("convertButton");
+const status = document.getElementById("status");
+const result = document.getElementById("result");
+const equation = document.getElementById("equation");
+const termTable = document.getElementById("termTable");
+const waveform = document.getElementById("waveform");
+const duration = document.getElementById("duration");
+const playButton = document.getElementById("playButton");
+const downloadButton = document.getElementById("downloadButton");
+
+let currentAudio = null;
+let currentUrl = null;
+
+function drawWaveform(signal) {
+    const rect = waveform.getBoundingClientRect();
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const width = Math.max(320, Math.floor(rect.width * dpr));
+    const height = 220;
+    waveform.width = width;
+    waveform.height = height;
+
+    const ctx = waveform.getContext("2d");
+    ctx.clearRect(0, 0, width, height);
+
+    ctx.strokeStyle = "#c9ced8";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(0, height / 2);
+    ctx.lineTo(width, height / 2);
+    ctx.stroke();
+
+    ctx.strokeStyle = "#111318";
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+
+    const step = Math.max(1, Math.floor(signal.length / width));
+
+    for (let x = 0; x < width; x++) {
+        const index = Math.min(signal.length - 1, x * step);
+        const y = height / 2 - signal[index] * (height * 0.42);
+
+        if (x === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+    }
+
+    ctx.stroke();
+}
+
+function renderTable(terms) {
+    termTable.innerHTML = "";
+
+    terms.forEach(term => {
+        const row = document.createElement("tr");
+        row.innerHTML = `
+            <td>${term.index}</td>
+            <td><strong>${term.letter}</strong></td>
+            <td>${term.value}</td>
+            <td>${term.frequency.toFixed(1)} Hz</td>
+            <td>${term.phase.toFixed(3)}</td>
+            <td>${term.center.toFixed(2)} s</td>
+        `;
+        termTable.appendChild(row);
+    });
+}
+
+function stopCurrentAudio() {
+    if (currentAudio) {
+        currentAudio.pause();
+        currentAudio.currentTime = 0;
+        currentAudio = null;
+    }
+    playButton.textContent = "▶ Play";
+}
+
+function convert() {
+    const word = input.value.trim();
+
+    if (!word) {
+        status.textContent = "Enter at least one letter.";
+        result.classList.add("hidden");
+        return;
+    }
+
+    const analysis = analyzeWord(word);
+
+    if (!analysis.terms.length) {
+        status.textContent = "No A–Z letters were found.";
+        result.classList.add("hidden");
+        return;
+    }
+
+    status.textContent = "";
+    result.classList.remove("hidden");
+
+    equation.textContent = analysis.equation;
+    duration.textContent = `${analysis.duration.toFixed(2)} s`;
+    renderTable(analysis.terms);
+
+    const signal = renderWave(analysis);
+    drawWaveform(signal);
+
+    const wavBlob = encodeWav(signal);
+
+    if (currentUrl) URL.revokeObjectURL(currentUrl);
+    currentUrl = URL.createObjectURL(wavBlob);
+
+    downloadButton.href = currentUrl;
+    downloadButton.download = sanitizeFilename(analysis.input);
+
+    stopCurrentAudio();
+
+    const audio = new Audio(currentUrl);
+    currentAudio = audio;
+
+    audio.addEventListener("ended", () => {
+        playButton.textContent = "▶ Play";
+    });
+
+    playButton.onclick = async () => {
+        if (!currentAudio) return;
+
+        if (currentAudio.paused) {
+            await currentAudio.play();
+            playButton.textContent = "Ⅱ Pause";
+        } else {
+            currentAudio.pause();
+            playButton.textContent = "▶ Play";
+        }
+    };
+}
+
+convertButton.addEventListener("click", convert);
+
+input.addEventListener("keydown", event => {
+    if (event.key === "Enter") convert();
+});
+
+window.addEventListener("resize", () => {
+    // Redraw only when a result exists.
+    if (!result.classList.contains("hidden") && currentAudio) {
+        // The waveform is redrawn from the current audio file only on conversion.
+        // This avoids unnecessary regeneration.
+    }
+});
+</script>
+</body>
+</html>
